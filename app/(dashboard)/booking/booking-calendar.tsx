@@ -238,6 +238,52 @@ export function BookingCalendar({ businessId, slug, timezone, appointments: init
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [draggedAppt, setDraggedAppt] = useState<Appointment | null>(null)
   const [assignError, setAssignError] = useState<string | null>(null)
+
+const [editing, setEditing] = useState(false)
+const [editError, setEditError] = useState<string | null>(null)
+const [editForm, setEditForm] = useState({ date: '', hour: '10', minute: '30', duration: '360', client_id: '', notes: '', price: '' })
+
+async function startEdit(a: Appointment) {
+const { data: cl } = await supabase.from('clients').select('id, name, phone').eq('business_id', businessId).order('name').limit(2000)
+if (cl) setClientsList(cl as Client[])
+const { data: row } = await supabase.from('appointments').select('price').eq('id', a.id).single()
+const p = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(a.starts_at))
+const g = (ty: string) => p.find((x) => x.type === ty)?.value ?? ''
+const dur = Math.round((new Date(a.ends_at).getTime() - new Date(a.starts_at).getTime()) / 60000)
+setEditForm({
+date: g('year') + '-' + g('month') + '-' + g('day'),
+hour: String(parseInt(g('hour')) % 24).padStart(2, '0'),
+minute: g('minute'),
+duration: String(dur),
+client_id: a.clients?.id ?? '',
+notes: a.notes ?? '',
+price: row?.price != null ? String(row.price) : '',
+})
+setEditError(null)
+setEditing(true)
+}
+
+async function saveEdit() {
+if (!selectedAppt || !editForm.date) return
+const [y, m, d] = editForm.date.split('-').map(Number)
+const startsAt = wallclockToUtc(y, m, d, parseInt(editForm.hour), parseInt(editForm.minute), timezone)
+const endsAt = new Date(startsAt.getTime() + (parseInt(editForm.duration) || 60) * 60000)
+const price = editForm.price.trim() === '' ? null : Number(editForm.price.replace(',', '.'))
+if (price !== null && Number.isNaN(price)) { setEditError('Prezzo non valido'); return }
+setEditError(null)
+const { data, error } = await supabase.from('appointments').update({
+starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString(),
+client_id: editForm.client_id || null, notes: editForm.notes.trim() || null, price,
+}).eq('id', selectedAppt.id).select('id, starts_at, ends_at, status, source, notes, clients(id, name), employees(id, name), services(id, name, price)').single()
+if (error || !data) {
+setEditError(error?.message?.includes('slot_already_booked') ? 'Orario già occupato per questo dipendente.' : 'Salvataggio non riuscito.')
+return
+}
+setAppointments((prev) => prev.map((x) => x.id === selectedAppt.id ? (data as unknown as Appointment) : x))
+setSelectedAppt(data as unknown as Appointment)
+setEditing(false)
+router.refresh()
+}
   const [showLegend, setShowLegend] = useState(false)
   const legendRef = useRef<HTMLDivElement>(null)
 
@@ -751,7 +797,57 @@ export function BookingCalendar({ businessId, slug, timezone, appointments: init
                 )}
               </div>
             )}
-            {selectedAppt.notes && <p className="text-sm text-gray-600 mb-4 italic">{'"'}{selectedAppt.notes}{'"'}</p>}
+            {editing ? (
+<div className="space-y-3 mb-4">
+<div>
+<label className="text-xs text-gray-400 uppercase font-medium">Data</label>
+<DatePicker value={editForm.date} onChange={(v) => setEditForm((f) => ({ ...f, date: v }))} className="w-full mt-1" />
+</div>
+<div className="flex gap-2">
+<div className="flex-1">
+<label className="text-xs text-gray-400 uppercase font-medium">Ora</label>
+<select value={editForm.hour} onChange={(e) => setEditForm((f) => ({ ...f, hour: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+{hours24.map((h) => <option key={h} value={h}>{h}</option>)}
+</select>
+</div>
+<div className="flex-1">
+<label className="text-xs text-gray-400 uppercase font-medium">Minuti</label>
+<select value={editForm.minute} onChange={(e) => setEditForm((f) => ({ ...f, minute: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+{minutes.map((m) => <option key={m} value={m}>{m}</option>)}
+</select>
+</div>
+<div className="flex-1">
+<label className="text-xs text-gray-400 uppercase font-medium">Durata (min)</label>
+<input type="number" min="5" step="5" value={editForm.duration} onChange={(e) => setEditForm((f) => ({ ...f, duration: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+</div>
+</div>
+<div>
+<label className="text-xs text-gray-400 uppercase font-medium">Cliente</label>
+<select value={editForm.client_id} onChange={(e) => setEditForm((f) => ({ ...f, client_id: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+<option value="">{t('walkIn')}</option>
+{clientsList.map((c) => <option key={c.id} value={c.id}>{c.name}{c.phone ? ' · ' + c.phone : ''}</option>)}
+</select>
+</div>
+<div>
+<label className="text-xs text-gray-400 uppercase font-medium">Prezzo (€)</label>
+<input type="text" inputMode="decimal" value={editForm.price} onChange={(e) => setEditForm((f) => ({ ...f, price: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+</div>
+<div>
+<label className="text-xs text-gray-400 uppercase font-medium">Note</label>
+<textarea rows={4} value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} className="w-full mt-1 border border-gray-200 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+</div>
+{editError && <p className="text-xs text-red-600">{editError}</p>}
+<div className="flex gap-2">
+<Button variant="outline" className="flex-1" onClick={() => setEditing(false)}>Annulla</Button>
+<Button className="flex-1" onClick={saveEdit}>Salva modifiche</Button>
+</div>
+</div>
+) : (
+<>
+{selectedAppt.notes && <p className="text-sm text-gray-600 mb-3 italic whitespace-pre-wrap">{'"'}{selectedAppt.notes}{'"'}</p>}
+<Button variant="outline" className="w-full mb-4" onClick={() => startEdit(selectedAppt)}>Modifica</Button>
+</>
+)}
             <div className="mb-4">
               <div className="text-xs text-gray-400 mb-2 uppercase font-medium">{t('detail.statusLabel')}</div>
               <div className="flex flex-wrap gap-2">
@@ -808,7 +904,7 @@ export function BookingCalendar({ businessId, slug, timezone, appointments: init
                 Delete appointment
               </Button>
             )}
-            <Button variant="outline" className="w-full" onClick={() => { setSelectedAppt(null); setConfirmDelete(false); setAssignError(null) }}>{t('detail.close')}</Button>
+            <Button variant="outline" className="w-full" onClick={() => { setSelectedAppt(null); setConfirmDelete(false); setAssignError(null); setEditing(false) }}>{t('detail.close')}</Button>
           </div>
         </div>
       )}
